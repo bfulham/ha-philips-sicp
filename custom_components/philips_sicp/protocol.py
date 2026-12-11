@@ -207,6 +207,7 @@ class SICPClient:
         *,
         expect_code: int | None = None,
         retries: int = MAX_RETRIES,
+        timeout: float = RESPONSE_TIMEOUT,
     ) -> bytes:
         """Send one command and wait for its reply.
 
@@ -214,6 +215,13 @@ class SICPClient:
         are the report's Data[1:]. For a Set command, leave expect_code
         None; on success an empty bytes object is returned. Raises
         SICPNotAvailableError on NAV and SICPChecksumError on NACK.
+
+        `timeout`/`retries` default to the spec's normal expectations
+        (a display that's already on replies in well under a second),
+        but callers waking a display from standby should pass a much
+        larger budget: the display's own command processor can take
+        several seconds to come back up even though the TCP connection
+        itself never drops.
         """
         if not self.connected or self._writer is None:
             raise SICPConnectionError("Not connected")
@@ -228,7 +236,7 @@ class SICPClient:
                 try:
                     self._writer.write(frame)
                     await self._writer.drain()
-                    reply = await asyncio.wait_for(fut, RESPONSE_TIMEOUT)
+                    reply = await asyncio.wait_for(fut, timeout)
                     return self._interpret(reply, expect_code)
                 except asyncio.TimeoutError as err:
                     last_err = err

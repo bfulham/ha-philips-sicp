@@ -196,15 +196,31 @@ class SICPDisplayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
     # -- writing ----------------------------------------------------------
 
-    async def async_write_feature(self, key: str, **values: Any) -> None:
-        """Merge `values` onto the cached fields for `key` and Set them all."""
+    async def async_write_feature(
+        self,
+        key: str,
+        *,
+        timeout: float | None = None,
+        retries: int | None = None,
+        **values: Any,
+    ) -> None:
+        """Merge `values` onto the cached fields for `key` and Set them all.
+
+        `timeout`/`retries` are only needed for commands where the
+        display may take much longer than usual to reply - currently
+        just waking from standby (see async_set_power)."""
         feature = FEATURES_BY_KEY[key]
         if feature.set_code is None:
             raise ValueError(f"{key} is read only")
         current = dict((self.data or {}).get(key, {}))
         current.update(values)
         payload = feature.encode_set(current)
-        await self.client.request(self.monitor_id, self.group_id, payload)
+        request_kwargs: dict[str, Any] = {}
+        if timeout is not None:
+            request_kwargs["timeout"] = timeout
+        if retries is not None:
+            request_kwargs["retries"] = retries
+        await self.client.request(self.monitor_id, self.group_id, payload, **request_kwargs)
         if self.data is None:
             self.data = {}
         self.data[key] = current
@@ -240,7 +256,15 @@ class SICPDisplayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         return None if value is None else value == 2
 
     async def async_set_power(self, on: bool) -> None:
-        await self.async_write_feature("power_state", value=2 if on else 1)
+        if on:
+            # Waking from standby: the TCP connection itself stays up,
+            # but the display's own command processor can take several
+            # seconds to come back up before it can reply to anything -
+            # the default ~1.5s budget is tuned for an already-on
+            # display and is routinely too short for this transition.
+            await self.async_write_feature("power_state", value=2, timeout=5.0, retries=5)
+        else:
+            await self.async_write_feature("power_state", value=1)
 
     @property
     def current_source_code(self) -> int | None:
