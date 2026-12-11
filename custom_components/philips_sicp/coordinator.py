@@ -16,6 +16,7 @@ data: the display tells us directly what it actually implements.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 from typing import Any
@@ -36,6 +37,17 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL = timedelta(seconds=30)
+
+# The one-time startup probe fires ~95 back-to-back requests (one per
+# known command) to discover what a display actually supports. Older
+# displays/network bridges can't necessarily keep up with that back to
+# back - on at least one real Dragon-platform display this caused a
+# reply to arrive just after our own timeout had already given up on
+# it, wasting a retry. A small pacing gap between probe requests costs
+# well under two seconds of extra startup time across the whole probe
+# and avoids leaning on exactly the hardware that's least likely to
+# tolerate it.
+PROBE_PACING_DELAY = 0.05
 
 # Composite (non-Feature) values that get probed/polled the same way as
 # ordinary features, but are decoded by dedicated functions in
@@ -115,6 +127,8 @@ class SICPDisplayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                     self.display_name, feature.key, err,
                 )
                 continue
+            finally:
+                await asyncio.sleep(PROBE_PACING_DELAY)
             self.supported.add(feature.key)
             self.data = self.data or {}
             self.data[feature.key] = feature.decode_report(data)
@@ -129,6 +143,8 @@ class SICPDisplayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                     "%s: probing composite %s failed (%s)", self.display_name, key, err
                 )
                 continue
+            finally:
+                await asyncio.sleep(PROBE_PACING_DELAY)
             self.supported_composite.add(key)
             self.data = self.data or {}
             self.data[key] = value
